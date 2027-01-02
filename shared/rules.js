@@ -24,9 +24,9 @@ export const CATCH = { mark: 25, take: 50, markMs: 15000, tubeMs: 60000, reach: 
 export const PERCH_MS = 20000, FLASH_MS = 8000;
 // What hunts here. Each one has a single rule that beats it.
 export const MONSTERS = {
-  col: { n: 'A Collector', d: 'Break its line of sight.' }, op: { n: 'The Operator', d: 'It only moves when nobody looks at it.' },
-  com: { n: 'The Commuter', d: 'It walks behind you. Turn around and it runs.' }, lis: { n: 'The Listener', d: 'It is blind. Walk or stand still and it loses you.' },
-  bri: { n: 'The Paper Bride', d: 'She always finds you, slowly. Flash your light to burn her away.' }, dro: { n: 'The Drowned', d: 'It hates light. Keep your flashlight on it.' },
+  col: { n: 'A Collector', c: '#ff5040', d: 'Break its line of sight.' }, op: { n: 'The Operator', c: '#6fc8ff', d: 'It only moves when nobody looks at it.' },
+  com: { n: 'The Commuter', c: '#ffd23f', d: 'It walks behind you. Turn around and it runs.' }, lis: { n: 'The Listener', c: '#ff86cf', d: 'It is blind. Walk or stand still and it loses you.' },
+  bri: { n: 'The Paper Bride', c: '#c99bff', d: 'She always finds you, slowly. Flash your light to burn her away.' }, dro: { n: 'The Drowned', c: '#5cf0a0', d: 'It hates light. Keep your flashlight on it.' },
 };
-export const STAGE = 75; // points for every finished stage of an operation
+export const STAGE = 40; // points for every finished stage of an investigation. Closing it pays the rest, so all of it together is 450
 export const PART = 50; // kept for each finished step when another team closes a first team only case

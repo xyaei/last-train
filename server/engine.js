@@ -8,9 +8,13 @@ const clean = (s, n) => String(s ?? '').replace(/[^\p{L}\p{N} _.'!?-]/gu, '').re
 const MIN = 60000;
 
 const pack = m => m ? btoa(String.fromCharCode(...m)) : '', openSpot = (x, z, r = 0.3) => !SOLIDS.some(b => x + r > b[0] && x - r < b[2] && z + r > b[1] && z - r < b[3]);
+const ATTACK = { // from how far each creature strikes, how long you see it coming, and how long it rests after
+  col: { near: 3, far: 8, ms: 750, cool: 7000 }, op: { near: 1.5, far: 7, ms: 1500, cool: 5000 }, com: { near: 1.5, far: 4.5, ms: 1100, cool: 6000 }, lis: { near: 2, far: 9, ms: 1000, cool: 11000 }, bri: { near: 2, far: 7, ms: 1300, cool: 9000 }, dro: { near: 1.5, far: 5, ms: 1100, cool: 6000 },
+};
 const ARRIVE = [ // kind, minute it shows up, districts it walks, what every team is told
   ['lis', 3, [4], 'Something blind is in the Data Center. It follows noise, so do not run in there.'], ['com', 6, [0, 1, 5, 11], 'The Commuter is out. If you hear shoes behind you, turn around.'], ['bri', 10, [2, 3, 10], 'A Paper Bride walks the Arcade, the Teal Alleys and the playground. Right click to burn her away.'],
 ];
+import { MONSTERS } from '../shared/rules.js'; const WHO = Object.fromEntries(Object.entries(MONSTERS).map(([k, m]) => [k, m.n.replace(/^A /, 'a ').replace(/^The /, 'the ')]));
 const CAUGHT = { col: 'A Collector caught you.', op: 'The Operator found you in the dark.', com: 'The Commuter was right behind you.', lis: 'The Listener heard you.', bri: 'The Paper Bride took your hand.', dro: 'The Drowned pulled you under.' };
 const POWERS = Object.keys(CARDS).filter(k => CARDS[k].power), PLAIN = Object.keys(CARDS).filter(k => !CARDS[k].power);
 const SOLO = ['simon', 'whack', 'buzzer', 'race', 'pinduel', 'worm', 'siege']; // played alone against the clock or a person. Losing is not guessing, so it never locks the team
@@ -84,13 +88,15 @@ export class Game {
   prune() { for (const p of [...this.players.values()]) if (!p.on && this.t - p.offAt > 45000) { p.team.members = p.team.members.filter(m => m !== p); this.players.delete(p.id); p.team.empty = !p.team.members.length; this.dirty = true; } }
   kick(id) { const p = this.players.get(id); if (!p) return; this.leave(p); p.team.members = p.team.members.filter(m => m !== p); this.players.delete(id); p.team.empty = !p.team.members.length; this.send(p, { t: 'kicked' }); }
   welcome(p) {
-    this.send(p, { t: 'welcome', id: p.id, token: p.token, team: p.team.id, code: p.team.code, x: p.x, z: p.z, r: p.r, seq: p.seq, solo: this.solo, map: pack(p.team.map),
+    this.send(p, { t: 'welcome', id: p.id, token: p.token, team: p.team.id, code: p.team.code, x: p.x, z: p.z, r: p.r, seq: p.seq, solo: this.solo, map: pack(p.team.map), log: this.log,
       cols: this.cols, ch: this.ch.map(c => ({ id: c.id, no: c.no, sec: c.sec, n: c.steps.length, title: c.title, rival: c.rival, type: c.type, d: c.d, pts: c.pts, zone: c.zone, shared: c.shared, x: c.spot.x, z: c.spot.z, nx: c.spot.nx, nz: c.spot.nz })) });
     this.sendState(p);
   }
   tell(p, m, k = 'info') { this.send(p, { t: 'toast', m, k }); }
   tellTeam(t, m, k) { t.members.forEach(p => p.on && this.tell(p, m, k)); }
-  news(m, k = 'news') { this.log.push({ at: this.t, m }); if (this.log.length > 60) this.log.shift(); for (const p of this.players.values()) if (p.on) this.send(p, { t: 'toast', m, k }); }
+  // the log is open to everyone: who took points, who got caught, who closed what
+  event(m) { const e = { at: this.elapsed ?? 0, m }; this.log.push(e); if (this.log.length > 80) this.log.shift(); for (const p of this.players.values()) if (p.on) this.send(p, { t: 'log', e }); }
+  news(m, k = 'news', quiet) { if (!quiet) this.event(m); for (const p of this.players.values()) if (p.on) this.send(p, { t: 'toast', m, k }); }
   fx(o, near) { for (const p of this.players.values()) if (p.on && (!near || dist(p, near) < 45)) this.send(p, { t: 'fx', ...o }); }
   tp(p, x, z, allow = 9) { p.x = x; p.z = z; p.seq++; p.allow = allow; p.tpAt = this.t; this.send(p, { t: 'tp', x, z, seq: p.seq }); }
 
@@ -128,16 +134,16 @@ export class Game {
     const T = p.team, now = this.t, left = u => Math.max(0, u - now);
     this.send(p, { t: 'state', phase: this.phase, open: !this.hostOnly, paused: this.paused, left: this.phase === 'live' ? this.end - now : this.minutes * MIN, el: this.elapsed, teams: this.board(), me: {
       code: T.code, ready: T.ready, members: T.members.map(m => ({ id: m.id, name: m.name, on: m.on, solving: m.open })), cards: T.cards, free: T.free, double: T.double, shield: T.shield, frozen: left(T.frozen), dark: left(T.dark), spin: left(T.spin), bounty: left(T.bounty), disguise: T.disguise && T.disguise.until > now ? { as: T.disguise.as, left: left(T.disguise.until) } : null,
-      tools: p.tools, bag: p.bag.map(i => ({ id: i, name: this.items[i].name, kind: this.items[i].kind })), stun: left(p.stun), grab: p.grab ? { by: p.grab.k, need: p.grab.need, n: p.grab.n, left: Math.max(0, CATCH.grabMs - (now - p.grab.at)) } : null, energy: left(p.energy), bike: p.bike !== null, train: p.train, perch: p.perch, perchLeft: p.perch === null ? 0 : left(p.perchUntil), tube: p.tube, tubeLeft: p.tube === null ? 0 : left(p.tubeUntil), marked: p.marks ? left(p.markAt + CATCH.memory) : 0, ghost: left(p.ghost), xray: left(p.xray), life: p.life, genius: p.genius },
+      tools: p.tools, bag: p.bag.map(i => ({ id: i, name: this.items[i].name, kind: this.items[i].kind })), stun: left(p.stun), grab: p.grab ? { by: p.grab.k, need: p.grab.need, n: p.grab.n, left: Math.max(0, CATCH.grabMs - (now - p.grab.at)) } : null, energy: left(p.energy), bike: p.bike !== null, train: p.train, line: p.line ?? 0, perch: p.perch, perchLeft: p.perch === null ? 0 : left(p.perchUntil), tube: p.tube, tubeLeft: p.tube === null ? 0 : left(p.tubeUntil), marked: p.marks ? left(p.markAt + CATCH.memory) : 0, ghost: left(p.ghost), xray: left(p.xray), life: p.life, genius: p.genius },
       fakes: left(T.fakeUntil) ? T.fakes : [], decoys: this.placed.filter(d => d.kind === 'decoy' && d.team !== T.id && d.until > now).map(d => ({ x: d.x, z: d.z, zone: d.zone })),
       ch: this.ch.map(c => c.solved.has(T.id) ? 1 : c.by !== null ? 2 + c.by : 0), also: this.ch.map(c => { let m = 0; if (c.shared) for (const x of c.solved) if (x !== T.id) m |= 1 << x; return m; }) });
   }
   snap() {
     const now = this.t, P = [...this.players.values()].filter(p => p.on);
     for (const p of P) {
-      const near = o => dist(o, p) < 48, close = o => dist(o, p) < (p.xray > now ? 48 : 26);
+      const far = p.xray > now ? 75 : 0, near = o => dist(o, p) < (far || 48), close = o => dist(o, p) < (far || 26);
       const ps = []; for (const q of P) { if (q === p) continue; const mine = q.team === p.team; if (!mine && !near(q)) continue; let tm = q.team.id; const d = q.team.disguise; if (!mine && d && d.until > now) tm = d.as; ps.push([q.id, +q.x.toFixed(2), +q.z.toFixed(2), +q.r.toFixed(2), tm, q.name, (q.stun > now ? 1 : 0) | (q.bike !== null ? 2 : 0) | (q.open !== null ? 4 : 0) | (q.train ? 8 : 0) | (q.light ? 16 : 0) | (q.perch !== null ? 32 : 0) | (q.tube !== null ? 64 : 0) | (q.grab ? 128 : 0), mine ? 1 : 0, q.team.members.indexOf(q)]); }
-      this.send(p, { t: 'snap', now, el: this.elapsed, ps, mon: this.mon.filter(m => near(m) && !(m.gone > now)).map(m => [m.id, m.kind, +m.x.toFixed(2), +m.z.toFixed(2), +m.r.toFixed(2), (m.chase ? 1 : 0) | (m.stun > now || m.held ? 2 : 0) | (m.flee > now ? 4 : 0)]),
+      this.send(p, { t: 'snap', now, el: this.elapsed, ps, mon: this.mon.filter(m => near(m) && !(m.gone > now)).map(m => [m.id, m.kind, +m.x.toFixed(2), +m.z.toFixed(2), +m.r.toFixed(2), (m.chase ? 1 : 0) | (m.stun > now || m.held ? 2 : 0) | (m.flee > now ? 4 : 0), ...this.reach(m)]),
         box: this.boxes.filter(b => b.at <= now && close(b)).map(b => [b.id, b.x, b.z]), tl: this.tools.filter(b => b.at <= now && close(b)).map(b => [b.id, b.x, b.z, b.kind]),
         it: this.items.filter(b => !b.holder && !this.ch[b.ch].by && this.ch[b.ch].by !== 0 && close(b)).map(b => [b.id, b.x, b.z, b.kind, b.name]), npc: this.npcs.filter(near).map(n => [n.id, n.x, n.z, n.r, n.c, n.h, n.b]), nt: this.notes.filter(close).map(n => [n.id, n.x, n.z, n.nx, n.nz, n.manual ? 1 : 0, n.title]),
         bk: this.bikes.filter(b => b.by === null && near(b)).map(b => [b.id, +b.x.toFixed(2), +b.z.toFixed(2), b.r]), pl: this.placed.filter(d => d.kind !== 'decoy' && near(d) && (d.kind !== 'trap' || d.team === p.team.id || dist(d, p) < 5)).map(d => [d.id, d.kind, d.x, d.z, d.until - now]) });
@@ -175,7 +181,7 @@ export class Game {
   front(s) { return { x: s.x + s.nx * 1.4, z: s.z + s.nz * 1.4 }; }
   use(p, m) {
     const now = this.t, id = m.id, get = a => Number.isInteger(id) ? a[id] : undefined, ok = (o, r = USE) => o && dist(o, p) < r;
-    if (m.k === 'train') { const tr = Wd.trainAt(this.elapsed / 1000); if (p.train) { if (tr.active && !tr.moving) this.offTrain(p, tr.x); else this.tell(p, 'Wait for the next stop.'); return; } if (tr.active && !tr.moving && Math.abs(p.z - Wd.RAIL_Z) < 7 && Math.abs(p.x - tr.x) < Wd.TRAIN_LEN / 2 + 2) { this.offBike(p); p.train = true; p.open = null; this.dirty = true; this.tell(p, 'You are on board. Press E at any stop to get off.'); } return; }
+    if (m.k === 'train') { const TR = Wd.RAILS.map((z, line) => ({ ...Wd.trainAt(this.elapsed / 1000, line), z, line })); if (p.train) { const tr = TR[p.line]; if (tr.active && !tr.moving) this.offTrain(p, tr.x); else this.tell(p, 'Wait for the next stop.'); return; } const near = TR.filter(tr => tr.active && !tr.moving && Math.abs(p.z - tr.z) < 7 && Math.abs(p.x - tr.x) < Wd.TRAIN_LEN / 2 + 2), tr = near.find(t => t.line === id) ?? near[0]; if (tr) { this.offBike(p); p.train = true; p.line = tr.line; p.open = null; this.dirty = true; this.tell(p, 'You are on board. Press E at any stop to get off.'); } return; }
     if (p.train) return;
     if (m.k === 'perch') {
       if (p.perch !== null) return this.offPerch(p); const w = get(Wd.PERCHES); if (!ok(w, 4)) return; if (p.perchCd > now) return this.tell(p, `Catch your breath. ${Math.ceil((p.perchCd - now) / 1000)} seconds.`);
@@ -203,7 +209,7 @@ export class Game {
     }
     if (m.k === 'lift') { const l = get(Wd.LIFTS); if (!ok(l, 4)) return; const o = Wd.LIFTS[l.to]; this.offBike(p); this.shutCase(p); this.send(p, { t: 'fx', k: 'lift', down: l.id < 2 }); this.tp(p, o.x + o.nx * 1.6, o.z + o.nz * 1.6); return; }
     if (m.k === 'door') { const d = get(this.doors); if (!ok(d)) return; if (d.at > now) return this.tell(p, 'It is open and empty.'); d.at = now + 5 * MIN; const x = this.rand(); if (x < 0.3 && p.tools.includes(null)) { const k = this.pick(Object.keys(TOOLS)); p.tools[p.tools.indexOf(null)] = k; this.tell(p, `Behind the door: a ${TOOLS[k].n.toLowerCase()}.`, 'good'); } else if (x < 0.5) { const n = this.pay(p.team, 50, false); this.tell(p, n ? `Behind the door: a cash box. ${n} points.` : 'Behind the door: a cash box, but your scoring is frozen.', 'good'); } else if (x < 0.6 && p.team.cards.length < 3) { const c = this.pick(this.rand() < .5 ? POWERS : PLAIN); p.team.cards.push(c); this.send(p, { t: 'fx', k: 'card', c }); this.tell(p, `Behind the door: a ${CARDS[c].n} talisman.`, 'card'); } else { this.send(p, { t: 'fx', k: 'scare' }); this.alarm(d.x, d.z, 45); this.tell(p, 'It said do not open. Something heard that.', 'bad'); } this.dirty = true; return; }
-    if (m.k === 'player') { const q = this.players.get(id), D = p.team.disguise; if (!ok(q) || q.tube !== null || q.team === p.team || !D || D.until < now || D.as !== q.team.id) return; if (D.done.has(q.id)) return this.tell(p, 'You already picked that pocket.'); D.done.add(q.id); const n = Math.min(75, q.team.score); q.team.score -= n; p.team.score += n; this.tell(p, `Lifted ${n} points from ${q.name}.`, 'good'); this.tell(q, `That was not your teammate. ${n} points are gone.`, 'bad'); this.dirty = true; }
+    if (m.k === 'player') { const q = this.players.get(id), D = p.team.disguise; if (!ok(q) || q.tube !== null || q.team === p.team || !D || D.until < now || D.as !== q.team.id) return; if (D.done.has(q.id)) return this.tell(p, 'You already picked that pocket.'); D.done.add(q.id); const n = Math.min(75, q.team.score); q.team.score -= n; p.team.score += n; this.tell(p, `Lifted ${n} points from ${q.name}.`, 'good'); this.tell(q, `That was not your teammate. ${n} points are gone.`, 'bad'); this.event(`${p.name} from ${p.team.name} picked ${q.name}'s pocket and took ${n} points from ${q.team.name}.`); this.dirty = true; }
   }
   openCh(p, c) {
     const T = p.team.id, now = this.t; if (c.solved.has(T)) return this.tell(p, 'Your team already solved this one.'); if (c.by !== null) return this.tell(p, `${this.teams[c.by].name} got here first.`, 'bad');
@@ -235,7 +241,7 @@ export class Game {
     if (!m.a || typeof m.a !== 'object') return; const op = this.ch[p.open]?.type === 'op'; if (op && m.a.c !== 'q') { if (this.t - (p.opAt ?? -1e9) < 50) return; p.opAt = this.t; } const k = this.cur(p, m, op && m.a.c !== 'q'); if (!k) return; /* after a wrong answer you may keep looking around in an operation */ const { c, i, T, st } = k, A = TYPES[st.type].act; if (!A) return;
     const solo = SOLO.includes(st.type), sk = solo ? T + ':' + p.id : T, s = st.s[sk] ??= {}; if (solo && m.a.start) { if (s.run) { st.s[sk] = {}; return this.fail(p, c, i, T, { m: 'You left in the middle. That counts as a loss.', boom: 1 }); } s.run = 1; } // each player has their own round, and leaving one is a miss
     const o = A(st, m.a, s, this.t);
-    if (o.boom) { p.team.score = Math.max(0, p.team.score - 25); this.fx({ k: 'boom', x: c.spot.x, z: c.spot.z }, c.spot); this.dirty = true; return this.fail(p, c, i, T, { m: `${o.fail} Boom. You lost 25 points.`, boom: 1, late: o.late }); }
+    if (o.boom) { p.team.score = Math.max(0, p.team.score - 25); this.event(`${p.name} from ${p.team.name} set off a bomb and lost 25 points.`); this.fx({ k: 'boom', x: c.spot.x, z: c.spot.z }, c.spot); this.dirty = true; return this.fail(p, c, i, T, { m: `${o.fail} Boom. You lost 25 points.`, boom: 1, late: o.late }); }
     if (typeof o.out === 'string' || o.miss === 1 || o.over === 1) { this.send(p, { t: 'rep', id: c.id, o }); return this.fail(p, c, i, T, { m: o.out ?? (o.miss === 1 ? 'Missed.' : `You got ${o.pct} percent. You need ${st.pub.need}.`) }); }
     if (o.reset !== undefined) { st.miss = (st.miss ?? 0) + 1; if (st.miss % 3 === 0) { this.alarm(p.x, p.z, 25); this.tell(p, 'The rattling carried down the street.', 'bad'); } }
     if (o.stage) { i.fails[T] = 0; st.cl[T] = []; const n = this.pay(p.team, STAGE, false); this.stat(p, 'pts', n); this.tellTeam(p.team, `${p.name} finished stage ${s.k} of ${st.pub.n}: ${c.title}. ${n} points.`, 'good'); this.opNews(p.team, c, { stage: 1 }); for (const q of p.team.members) if (q.open === c.id) this.send(q, { t: 'clues', id: c.id, clues: [], free: p.team.free }); this.dirty = true; return; }
@@ -246,18 +252,18 @@ export class Game {
     const c = this.ch[p.open]; if (!c || c.by !== null) return; const T = p.team, I = this.instance(c, T); if (m.at !== undefined && m.at !== (I.at[T.id] ?? 0)) return; const i = this.step(I, T.id), L = i.cl[T.id] ??= [], real = L.filter(x => !x.f).length, HH = this.hintsOf(i, T.id); if (real >= HH.length) return this.tell(p, 'No more clues for this one.');
     if (T.free > 0) T.free--; else { if (T.score < 50) return this.tell(p, 'A clue costs 50 points and your team does not have that yet.', 'bad'); T.score -= 50; }
     if (T.intel) { T.intel = false; L.push({ m: i.fake, f: 1 }); } else L.push({ m: HH[real] });
-    T.members.forEach(q => q.open === c.id && this.send(q, { t: 'clues', id: c.id, clues: L.map(x => ({ m: x.m })), free: T.free })); this.dirty = true;
+    T.members.forEach(q => q.open === c.id && this.send(q, { t: 'clues', id: c.id, clues: L.map(x => ({ m: x.m })), free: T.free })); T.members.forEach(q => q !== p && q.on && this.tell(q, `${p.name} used a team clue. ${T.free ? `${T.free} free left.` : 'The next ones cost 50 points.'}`)); this.dirty = true;
   }
-  pay(T, n, solve = true) { const now = this.t; if (T.frozen > now) return 0; if (solve && T.double) { n *= 2; T.double = false; } if (solve && T.thief && T.thief.until > now) { const h = Math.floor(n / 2), o = this.teams[T.thief.by]; o.score += h; n -= h; this.tellTeam(o, `Identity theft paid off. ${h} points from ${T.name}.`, 'good'); this.tellTeam(T, `${o.name} used your identity and took ${h} points.`, 'bad'); T.thief = null; } T.score += n; T.last = now; return n; }
+  pay(T, n, solve = true) { const now = this.t; if (T.frozen > now) return 0; if (solve && T.double) { n *= 2; T.double = false; } if (solve && T.thief && T.thief.until > now) { const h = Math.floor(n / 2), o = this.teams[T.thief.by]; o.score += h; n -= h; this.event(`${o.name} stole ${h} points from ${T.name} with a stolen identity.`); this.tellTeam(o, `Identity theft paid off. ${h} points from ${T.name}.`, 'good'); this.tellTeam(T, `${o.name} used your identity and took ${h} points.`, 'bad'); T.thief = null; } T.score += n; T.last = now; return n; }
   solve(p, c) {
     const T = p.team; if (c.solved.has(T.id) || c.by !== null) return; const i = this.instance(c, T), k = i.at[T.id] ?? 0;
     if (k + 1 < i.steps.length) { i.at[T.id] = k + 1; i.lock[T.id] = 0; T.members.forEach(q => delete i.own[q.id]); for (const q of T.members) if (q.on && q.open === c.id) this.show(q, c, i, 1); this.dirty = true; return; } // one step done, the case goes on
-    c.solved.add(T.id); if (!c.shared) c.by = T.id; T.solved++; p.solves++; const n = this.pay(T, c.pts); this.stat(p, 'solve'); this.stat(p, 'pts', n); if (c.rival) this.stat(p, 'duel'); if (c.d >= 3) this.stat(p, 'hard');
+    c.solved.add(T.id); if (!c.shared) c.by = T.id; T.solved++; p.solves++; const n = this.pay(T, c.type === 'op' ? c.pts - STAGE * (this.step(i, T.id).pub.n - 1) : c.pts); this.stat(p, 'solve'); this.stat(p, 'pts', n); if (c.rival) this.stat(p, 'duel'); if (c.d >= 3) this.stat(p, 'hard');
     const here = p.open === c.id; for (const q of this.players.values()) if (q.open === c.id && (q.team === T || !c.shared)) { q.open = null; q.safe = Math.max(q.safe, this.t + 8000); this.send(q, { t: 'done', id: c.id, mine: q.team === T, who: p.name, team: T.name, pts: n }); }
     if (!here) this.send(p, { t: 'fx', k: 'win', pts: n });
-    if (!c.shared) for (const o of this.teams) if (o !== T && !o.empty && i.at[o.id] > 0) { const m = this.pay(o, PART * i.at[o.id], false); if (m) this.tellTeam(o, `${T.name} closed ${c.title} first. You keep ${m} points for the steps you finished.`); }
+    if (!c.shared) for (const o of this.teams) if (o !== T && !o.empty && i.at[o.id] > 0) { const m = this.pay(o, PART * i.at[o.id], false); if (m) this.event(`${o.name} keeps ${m} points for the steps they finished in case ${c.no}.`); if (m) this.tellTeam(o, `${T.name} closed ${c.title} first. You keep ${m} points for the steps you finished.`); }
     for (const it of this.items) if (it.ch === c.id) { if (it.holder) { const h = this.players.get(it.holder); if (h) { h.bag = h.bag.filter(b => b !== it.id); if (h !== p) this.tell(h, `The ${it.name.toLowerCase()} is worth nothing now. ${h.team === T ? `${p.name} closed that case.` : `${T.name} closed that case.`}`); } } it.holder = null; }
-    this.tellTeam(T, n ? `${p.name} solved ${c.title}. ${n} points.` : `${p.name} solved ${c.title}, but your scoring is frozen.`, n ? 'good' : 'bad'); if (c.d >= 3) this.news(`${T.name} cracked a ${c.d === 4 ? 'boss case' : 'hard one'}: ${c.title}.`); this.dirty = true;
+    this.tellTeam(T, n ? `${p.name} solved ${c.title}. ${n} points.` : `${p.name} solved ${c.title}, but your scoring is frozen.`, n ? 'good' : 'bad'); this.event(`${T.name} closed case ${c.no}${n ? ` and got ${n} points` : ', but their scoring is frozen'}.`); this.dirty = true;
     if (this.ch.every(x => x.by !== null || (x.shared && this.teams.every(t => t.empty || x.solved.has(t.id))))) { this.news('Every case in the city is solved.'); this.finish('clear'); }
   }
 
@@ -276,12 +282,14 @@ export class Game {
   }
   card(p, i, at) {
     const T = p.team, k = Number.isInteger(i) ? T.cards[i] : null, now = this.t; if (!k) return; const C = CARDS[k], O = Number.isInteger(at) ? this.teams[at] : null;
-    if (C.at) { if (!O || O === T || O.empty) return this.tell(p, 'Pick another team.', 'bad'); if (k === 'swap' && this.end - now < 10 * MIN) return this.tell(p, 'Swaps are off in the last 10 minutes.', 'bad'); if (O.guard > now) return this.tell(p, `${O.name} was just hit. Try again in ${Math.ceil((O.guard - now) / 1000)} seconds.`, 'bad'); }
+    if (C.at) { if (!O || O === T || O.empty) return this.tell(p, 'Pick another team.', 'bad'); if (k === 'swap' && this.end - now < 10 * MIN) return this.tell(p, 'Swaps are off in the last 10 minutes.', 'bad'); if (k === 'steal' && O.score < 1) return this.tell(p, `${O.name} has no points to take yet. You keep the talisman.`, 'bad'); if (O.guard > now) return this.tell(p, `${O.name} was just hit. Try again in ${Math.ceil((O.guard - now) / 1000)} seconds.`, 'bad'); }
     T.cards.splice(i, 1); this.dirty = true; T.members.forEach(q => q !== p && q.on && this.tell(q, `${p.name} used ${C.n}.`));
-    if (C.at && O.shield) { O.shield = false; O.guard = now + 30000; this.tellTeam(O, `Your firewall blocked ${C.n} from ${T.name}.`, 'good'); return this.tellTeam(T, `${O.name} had a firewall up. ${C.n} was blocked.`, 'bad'); }
+    if (C.at && O.shield) { this.event(`${O.name} blocked ${C.n} from ${T.name}.`); O.shield = false; O.guard = now + 30000; this.tellTeam(O, `Your firewall blocked ${C.n} from ${T.name}.`, 'good'); return this.tellTeam(T, `${O.name} had a firewall up. ${C.n} was blocked.`, 'bad'); }
     if (C.at) O.guard = now + 90000; let note = '';
     if (k === 'steal') { const n = Math.min(100, O.score); O.score -= n; T.score += n; note = `${T.name} took ${n} points from ${O.name}.`; }
     if (k === 'freeze') { O.frozen = now + 3 * MIN; note = `${T.name} froze ${O.name}. No points for 3 minutes.`; }
+    if (k === 'jail' && !T.members.some(q => q.tube !== null || q.stun > now)) { T.cards.push('jail'); return this.tell(p, 'Nobody on your team is locked up. You keep the talisman.'); }
+    if (!C.at) this.send(p, { t: 'fx', k: 'power', c: k }); else { this.send(p, { t: 'fx', k: 'power', c: k, to: O.id }); }
     if (k === 'double') { T.double = true; this.tellTeam(T, 'Your next solve pays double.', 'good'); }
     if (k === 'swap') { const d = Math.max(-300, Math.min(300, O.score - T.score)); T.score += d; O.score -= d; note = `${T.name} swapped seats with ${O.name}. ${Math.abs(d)} points moved.`; }
     if (k === 'shield') { T.shield = true; this.tellTeam(T, 'Firewall up. The next talisman used on you is blocked.', 'good'); }
@@ -320,6 +328,17 @@ export class Game {
     const now = this.t, again = now - (p.grabAt ?? -1e9) < CATCH.calm; p.fought = again ? p.fought + 1 : 0; p.grabAt = now; p.grab = { id: m.id, k: m.kind, at: now, n: 0, need: Math.min(18, CATCH.press + CATCH.more * p.fought) }; p.freeing = null; this.offBike(p);
     m.r = Math.atan2(p.x - m.x, p.z - m.z); this.send(p, { t: 'fx', k: 'grab', by: m.kind, need: p.grab.need, ms: CATCH.grabMs, x: m.x, z: m.z }); p.team.members.forEach(q => q !== p && q.on && dist(q, p) < 30 && this.tell(q, `Something has ${p.name}. Flash it.`, 'bad')); this.dirty = true;
   }
+  // what the players see of an attack: how far along it is and where it goes. 2 means it holds somebody
+  reach(m) { const q = [...this.players.values()].find(p => p.grab?.id === m.id); if (q) return [[2, +q.x.toFixed(1), +q.z.toFixed(1)]]; const A = m.act; return A && !(m.stun > this.t) ? [[+Math.min(.99, (this.t - A.at) / A.ms).toFixed(2), +A.x.toFixed(1), +A.z.toFixed(1)]] : []; }
+  strike(m, P, looks, now) { // true while the attack goes on. Each one can be stopped or dodged
+    const A = m.act, K = m.kind, p = this.players.get(A.id), W = ATTACK[K], u = (now - A.at) / A.ms, off = () => { m.act = null; m.cool = now + W.cool / 2; return false; }; if (!p || !P.includes(p) || p.grab || dist(p, m) > W.far + 2.5 || !Wd.los(m.x, m.z, p.x, p.z)) return off();
+    if (K === 'op' && P.some(q => looks(q, m, 30, .5))) return off(); if (K === 'com' && P.some(q => looks(q, m, 26, .62))) return off(); if (K === 'dro' && P.some(q => q.light && looks(q, m, 13, .82))) return off();
+    if (K !== 'col' || u < .6) { A.x = p.x; A.z = p.z; } m.r = Math.atan2(A.x - m.x, A.z - m.z); m.chase = true; if (u < 1) return true;
+    m.act = null; m.cool = now + W.cool; m.next = 0; if (K === 'lis') { for (const q of P) if (dist(q, m) < 10 && Wd.los(m.x, m.z, q.x, q.z)) { this.send(q, { t: 'fx', k: 'howl', ms: 1300 }); q.loudAt = now; q.loud = Math.max(q.loud ?? 0, 12); } return true; }
+    if (K === 'bri') { this.send(p, { t: 'fx', k: 'wrap', ms: 1500 }); this.tell(p, 'Her ribbons have you. Flash your light.', 'bad'); return true; }
+    if (K === 'col') { const d = dist(m, A) || 1, s = Math.max(0, d - .9) / d, x = m.x + (A.x - m.x) * s, z = m.z + (A.z - m.z) * s; if (Wd.walkable(x, z) && !SAFE.some(s => dist(s, { x, z }) < 5.5)) { m.x = x; m.z = z; } this.fx({ k: 'snapsound', x, z }, { x, z }); if (dist(p, m) < 1.75) this.grab(p, m); return true; }
+    this.grab(p, m); return true;
+  }
   slip(p, text) { const m = this.mon[p.grab.id] ?? {}, now = this.t; p.grab = null; p.safe = Math.max(p.safe, now + CATCH.free); p.allow = 0; m.seen = 0; m.last = null; m.skip = { id: p.id, until: now + CATCH.leave }; m.way = null; m.goalUntil = 0; if (!(m.gone > now)) m.stun = Math.max(m.stun ?? 0, now + 4000); this.send(p, { t: 'fx', k: 'slip' }); this.tell(p, text, 'good'); this.dirty = true; }
   grabs() { // still held when the time runs out means caught
     const now = this.t; for (const p of this.players.values()) { const q = p.grab; if (!q) continue; const m = this.mon[q.id]; if (!m || !p.on || p.train || p.tube !== null || p.stun > now) { p.grab = null; continue; } if (m.stun > now || m.gone > now) { this.slip(p, 'It lost its grip. Run.'); continue; } if (now - q.at < CATCH.grabMs) continue; p.grab = null; this.caught(p, q.k); m.seen = 0; m.stun = now + 3000; if (q.k === 'com' || q.k === 'bri') { m.gone = now + 30000; m.way = null; } this.send(p, { t: 'fx', k: 'held' }); }
@@ -333,8 +352,8 @@ export class Game {
     const now = this.t, T = p.team; if (!p.life) this.stat(p, 'caught'); if (p.life) { p.life = false; p.safe = now + 12000; this.send(p, { t: 'fx', k: 'freed' }); this.tell(p, 'Second skin saved you.', 'good'); this.dirty = true; return; }
     const mates = T.members.filter(q => q !== p && q.on && q.tube === null), again = p.marks && now - p.markAt < CATCH.memory, free = Wd.TUBES.filter(t => ![...this.players.values()].some(q => q.tube === t.id)), n = Math.min(again ? CATCH.take : CATCH.mark, T.score);
     T.score -= n; this.offBike(p); this.shutCase(p); p.perch = null; this.dirty = true;
-    if (!again || !free.length) { const ms = mates.length ? CATCH.markMs : 8000; p.marks = 1; p.markAt = now; p.stun = now + ms; p.imm = Math.max(p.imm, now + ms); p.safe = now + ms + 30000; this.send(p, { t: 'fx', k: 'caught', by, ms }); this.tell(p, `${CAUGHT[by]} You lost ${n} points and cannot move.`, 'bad'); mates.forEach(q => this.tell(q, `${p.name} is frozen. Hold E next to them to help.`, 'bad')); return; }
-    this.dropBag(p); const t = this.pick(free), ms = mates.length ? CATCH.tubeMs : 25000; p.marks = 0; p.stun = 0; p.tube = t.id; p.tubeUntil = now + ms; p.safe = p.tubeUntil; this.send(p, { t: 'fx', k: 'taken', by, ms }); this.tp(p, t.x, t.z); this.tell(p, `${CAUGHT[by]} You lost ${n} points and the evidence you carried.`, 'bad');
+    if (!again || !free.length) { const ms = mates.length ? CATCH.markMs : 8000; p.marks = 1; p.markAt = now; p.stun = now + ms; p.imm = Math.max(p.imm, now + ms); p.safe = now + ms + 30000; this.send(p, { t: 'fx', k: 'caught', by, ms }); this.event(`${p.name} was caught by ${WHO[by]}.${n ? ` ${T.name} lost ${n} points.` : ''}`); this.tell(p, `${CAUGHT[by]} You lost ${n} points and cannot move.`, 'bad'); mates.forEach(q => this.tell(q, `${p.name} is frozen. Hold E next to them to help.`, 'bad')); return; }
+    this.dropBag(p); const t = this.pick(free), ms = mates.length ? CATCH.tubeMs : 25000; p.marks = 0; p.stun = 0; p.tube = t.id; p.tubeUntil = now + ms; p.safe = p.tubeUntil; this.send(p, { t: 'fx', k: 'taken', by, ms }); this.event(`${p.name} was dragged off by ${WHO[by]}.${n ? ` ${T.name} lost ${n} points.` : ''}`); this.tp(p, t.x, t.z); this.tell(p, `${CAUGHT[by]} You lost ${n} points and the evidence you carried.`, 'bad');
     mates.forEach(q => this.tell(q, `${p.name} was taken to the Ward. Follow their dot on the map, then hold E at the glass tube.`, 'bad'));
     if (!mates.length) for (const q of T.members) if (q.tube !== null) q.tubeUntil = Math.min(q.tubeUntil, now + 25000); // nobody left to help, so nobody waits long
   }
@@ -342,12 +361,12 @@ export class Game {
   captives() { for (const p of this.players.values()) if (p.tube !== null && p.tubeUntil <= this.t) this.release(p, 'The straps gave way. You are out.'); }
   hurt(p, n, m, to, by) { p.perch = null; const lost = Math.min(n, p.team.score); p.team.score -= lost; p.safe = this.t + 25000; p.open = null; this.offBike(p); this.dropBag(p); this.send(p, { t: 'close' }); this.send(p, { t: 'fx', k: 'caught', by }); this.tp(p, to.x, to.z); this.tell(p, `${m} You lost ${lost} points.`, 'bad'); this.dirty = true; }
   train() {
-    const tr = Wd.trainAt(this.elapsed / 1000); this.tr = tr;
+    const TR = Wd.RAILS.map((z, line) => ({ ...Wd.trainAt(this.elapsed / 1000, line), z })), on = TR.some(t => t.active);
     for (const p of this.players.values()) {
-      if (p.train) { if (!p.on) { p.train = false; const s = Wd.STOPS[1]; p.x = s.x; p.z = Wd.center(21); continue; } if (!tr.active || tr.last) { this.offTrain(p, tr.dir > 0 ? Wd.STOPS[2].x : Wd.STOPS[0].x); this.tell(p, 'Last stop. Everyone off.'); } else { p.x = tr.x; p.z = Wd.RAIL_Z; } }
-      else if (p.on && tr.active && tr.moving && Math.abs(p.z - Wd.RAIL_Z) < 1.75 && Math.abs(p.x - tr.x) < Wd.TRAIN_LEN / 2 && p.safe < this.t) this.hurt(p, 50, 'The train hit you.', { x: p.x, z: Wd.center(21) });
+      if (p.train) { const tr = TR[p.line]; if (!p.on) { p.train = false; const s = Wd.STOPS[1]; p.x = s.x; p.z = Wd.center(21); continue; } if (!tr.active || tr.last) { this.offTrain(p, tr.dir > 0 ? Wd.STOPS[2].x : Wd.STOPS[0].x); this.tell(p, 'Last stop. Everyone off.'); } else { p.x = tr.x; p.z = tr.z; } }
+      else if (p.on && p.safe < this.t && TR.some(tr => tr.active && tr.moving && Math.abs(p.z - tr.z) < 1.5 && Math.abs(p.x - tr.x) < Wd.TRAIN_LEN / 2)) this.hurt(p, 50, 'The train hit you.', { x: p.x, z: Wd.center(21) });
     }
-    if (tr.active && !this.trOn) this.news('A train is coming. Stay off the tracks, or catch it at a stop.', 'train'); this.trOn = tr.active;
+    if (on && !this.trOn) this.news('Two trains are coming, one from each side. Stay off the tracks.', 'train', 1); this.trOn = on;
   }
   fuses() { const now = this.t; for (const d of this.placed) if (d.kind === 'emp' && d.fuse && d.until <= now) { d.fuse = 0; this.fx({ k: 'emp', x: d.x, z: d.z }, d); for (const p of this.players.values()) if (p.on && p.team.id !== d.team && dist(p, d) < 9) { if (p.open !== null) { const c = this.ch[p.open], i = this.instance(c, p.team), T = p.team.id, q = this.step(i, T); if (q.type === 'bomb') q.s[T] = {}; delete q.s[T + ':' + p.id]; p.open = null; this.send(p, { t: 'close' }); } this.offBike(p); this.send(p, { t: 'fx', k: 'glitch', ms: 10000 }); this.tell(p, 'EMP. Your screen is fried for a moment.', 'bad'); } this.dirty = true; } this.placed = this.placed.filter(d => d.until > now); }
   alarm(x, z, r, soft) { if (!soft) this.fx({ k: 'alarm', x, z }, { x, z }); for (const m of this.mon) if (m.kind === 'col' && (m.z > 46 * Wd.CELL) === (z > 46 * Wd.CELL) && dist(m, { x, z }) < r) { m.goal = { x, z }; m.goalUntil = this.t + 25000; m.path = null; m.next = 0; } }
@@ -360,6 +379,7 @@ export class Game {
     for (const m of this.mon) {
       if (m.gone && m.gone <= now) { m.gone = 0; Object.assign(m, this.far(m.zones)); }
       if (m.stun > now || m.gone > now) { m.chase = false; continue; } if (all.some(p => p.grab?.id === m.id)) { m.chase = true; continue; }
+      if (m.act && this.strike(m, P, looks, now)) continue;
       let tgt = null, bd = 1e9, speed = 2.6, home = SURFACE; const K = m.kind, take = (p, d) => { if (d < bd && !(m.drop > now)) { bd = d; tgt = p; } };
       for (const p of P) { const d = dist(p, m); if (under(p) !== under(m) || (m.skip?.id === p.id && m.skip.until > now)) continue;
         if (K === 'op') { if (el > 90000 && zoneOf(p) === m.zone && d < 22 && !(p.opSafe > now) && !this.mon.some(o => o !== m && o.kind === 'op' && o.prey === p.id)) take(p, d); }
@@ -376,6 +396,7 @@ export class Game {
       if (K === 'lis') { home = m.zones; speed = tgt ? 7.9 : 2.2; if (tgt && !tgt.id && dist(tgt, m) < 1.2) { m.chase = true; m.r += dt * .0016; continue; } }
       if (K === 'bri') { home = m.zones; speed = tgt ? 3.3 : 2; }
       if (K === 'dro') { home = [7]; speed = tgt ? 7.2 : 1.8; if (tgt && all.some(p => p.light && looks(p, m, 13, .82))) { m.r = Math.atan2(tgt.x - m.x, tgt.z - m.z); m.held = 1; continue; } m.held = 0; }
+      const Z = ATTACK[K]; if (tgt?.id && !(m.cool > now) && !(m.flee > now)) { const d = dist(tgt, m); if (d > Z.near && d < Z.far && Wd.los(m.x, m.z, tgt.x, tgt.z)) { m.act = { id: tgt.id, at: now, ms: Z.ms, x: tgt.x, z: tgt.z }; continue; } }
       if (now >= m.next) { m.next = now + (tgt ? 350 : 1200); if (!tgt && (!m.way || dist(m.way, m) < 3)) m.way = this.spot(home); const g = tgt ?? m.way; m.field = Wd.bfs(g.x, g.z, 1); m.g = g; }
       const cx = Wd.cellOf(m.x), cz = Wd.cellOf(m.z), k = cz * Wd.W + cx, f = m.field; let gx, gz;
       if (!f || f[k] < 0) { m.way = null; m.next = 0; m.goalUntil = 0; if (tgt) { m.drop = now + 6000; m.seen = 0; } continue; }

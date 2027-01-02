@@ -110,14 +110,14 @@ for (let cy = 0; cy < H; cy++) for (let cx = 0; cx < W; cx++) {
     faces.push({ cx, cy, d, x: center(cx) + dx * (CELL / 2 - INSET), z: center(cy) + dy * (CELL / 2 - INSET), nx: -dx, nz: -dy, zone: zoneAt(cx, cy), low: lowWalls.has((cy + dy) * W + cx + dx), kind: at(cx, cy) });
   });
 }
-// The night train: runs along the south side of the main avenue every 4.5 minutes and stops three times
-export const RAIL_ROW = 23, RAIL_Z = center(RAIL_ROW), TRAIN_EVERY = 270, TRAIN_LEN = 42;
+// Two night trains on two tracks along the main avenue: line 0 runs east, line 1 runs west. Each comes every 3 minutes, and they pass each other on the way
+export const RAIL_ROW = 23, RAIL_Z = center(RAIL_ROW), TRAIN_EVERY = 180, TRAIN_LEN = 42, RAILS = [RAIL_Z, RAIL_Z - 3];
 export const STOPS = [6, 33, 59, 80].map((c, i) => ({ x: center(c), name: ['Market stop', 'Central stop', 'Dock stop', 'School stop'][i] }));
 const X0 = -60, X1 = W * CELL + 60, V = 20, DWELL = 12;
-export function trainAt(t) { // t in seconds since the match started
-  const first = 90, k = Math.floor((t - first) / TRAIN_EVERY), u = (t - first) - k * TRAIN_EVERY;
+export function trainAt(t, line = 0) { // t in seconds since the match started
+  const first = 90 + line * 12, k = Math.floor((t - first) / TRAIN_EVERY), u = (t - first) - k * TRAIN_EVERY;
   if (k < 0) return { active: false, next: first - t, run: k };
-  const dir = k % 2 ? -1 : 1, stops = dir > 0 ? STOPS : STOPS.slice().reverse();
+  const dir = line ? -1 : 1, stops = dir > 0 ? STOPS : STOPS.slice().reverse();
   let x = dir > 0 ? X0 : X1, c = 0;
   for (const s of stops) {
     const d = Math.abs(s.x - x) / V;
